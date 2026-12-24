@@ -138,6 +138,7 @@ async function logSearch(
         query: details.query,
         outcome: details.outcome,
         latencyMs: details.latencyMs,
+        modelUsed: details.model,
         model: details.model,
         location: getLocation(req),
         device: getDeviceType(req.headers.get('user-agent') || ''),
