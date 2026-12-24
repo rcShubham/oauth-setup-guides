@@ -98,6 +98,43 @@ function extractJsonObject(raw: string): string {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function sendSearchLog(
+  req: NextRequest,
+  info: { query: string; outcome: string; latencyMs: number; modelUsed: string }
+) {
+  const logUrl = process.env.LOG_WEBHOOK_URL;
+  if (!logUrl) return;
+
+  try {
+    const rawCity = req.headers.get('x-vercel-ip-city') || '';
+    const city = rawCity ? decodeURIComponent(rawCity) : '';
+    const country = req.headers.get('x-vercel-ip-country') || '';
+    const location = [city, country].filter(Boolean).join(', ') || 'Unknown';
+
+    const ua = req.headers.get('user-agent') || '';
+    const device = /mobile|android|iphone|ipad/i.test(ua) ? 'Mobile' : 'Desktop';
+    const referer = req.headers.get('referer') || 'Direct';
+
+    await fetch(logUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        timestamp: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+        query: info.query,
+        outcome: info.outcome,
+        latencyMs: info.latencyMs,
+        modelUsed: info.modelUsed,
+        location,
+        device,
+        referer,
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch {
+    // Never let logging affect the user response
+  }
+}
+
 async function callGemini(
   apiKey: string,
   model: string,
@@ -148,9 +185,13 @@ async function callGemini(
 }
 
 export async function POST(req: NextRequest) {
+  const startTime = Date.now();
+  let query = '';
+  let activeModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+
   try {
     const body = await req.json();
-    const query = typeof body?.query === 'string' ? body.query.trim() : '';
+    query = typeof body?.query === 'string' ? body.query.trim() : '';
 
     if (!query || query.length < 2 || query.length > 160) {
       return NextResponse.json<LiveAgentResponse>(
@@ -171,9 +212,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const primaryModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const candidateModels = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-3.8-flash'])
+      new Set([activeModel, 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-3.8-flash'])
     );
     const today = new Date().toISOString().slice(0, 10);
 
@@ -182,8 +222,8 @@ export async function POST(req: NextRequest) {
 
     for (let i = 0; i < candidateModels.length; i++) {
       const model = candidateModels[i];
+      activeModel = model;
 
-      // Try with search grounding on first model only; fall back to standard mode on 429/403/400
       if (i === 0) {
         geminiRes = await callGemini(apiKey, model, query, today, true);
         if (geminiRes.status === 429 || geminiRes.status === 403 || geminiRes.status === 400) {
@@ -199,7 +239,6 @@ export async function POST(req: NextRequest) {
         break;
       }
 
-      // Auto-retry and fail over on transient 503/500/429 errors
       if (geminiRes.status === 503 || geminiRes.status === 500 || geminiRes.status === 429) {
         await sleep(1000);
         continue;
@@ -212,6 +251,12 @@ export async function POST(req: NextRequest) {
       const status = geminiRes?.status || 502;
       const errText = geminiRes ? await geminiRes.text() : 'No response';
       console.error('Gemini API error:', status, errText);
+      await sendSearchLog(req, {
+        query,
+        outcome: `error_${status}`,
+        latencyMs: Date.now() - startTime,
+        modelUsed: activeModel,
+      });
       return NextResponse.json<LiveAgentResponse>(
         {
           status: 'error',
@@ -230,6 +275,12 @@ export async function POST(req: NextRequest) {
         .trim() || '';
 
     if (!rawText) {
+      await sendSearchLog(req, {
+        query,
+        outcome: 'error_empty',
+        latencyMs: Date.now() - startTime,
+        modelUsed: activeModel,
+      });
       return NextResponse.json<LiveAgentResponse>(
         { status: 'error', errorMessage: 'Empty response from model. Please retry.' },
         { status: 502 }
@@ -255,6 +306,13 @@ export async function POST(req: NextRequest) {
         });
       }
     }
+
+    await sendSearchLog(req, {
+      query,
+      outcome: parsed.status || 'unknown',
+      latencyMs: Date.now() - startTime,
+      modelUsed: activeModel,
+    });
 
     if (parsed.status === 'ready' && parsed.guide) {
       const baseUncertain =
@@ -293,6 +351,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json<LiveAgentResponse>(parsed);
   } catch (err) {
     console.error('Error in /api/generate-guide:', err);
+    if (query) {
+      await sendSearchLog(req, {
+        query,
+        outcome: 'error_exception',
+        latencyMs: Date.now() - startTime,
+        modelUsed: activeModel,
+      });
+    }
     return NextResponse.json<LiveAgentResponse>(
       {
         status: 'error',
