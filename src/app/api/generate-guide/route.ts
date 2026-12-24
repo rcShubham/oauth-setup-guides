@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { LiveAgentResponse, OAuthGuide, SourceLink } from '@/types/guide';
 import { COMPOSIO_CALLBACK_URL } from '@/data/curatedGuides';
 
-const SYSTEM_PROMPT = `You are an expert Developer Integrations & OAuth 2.0 Research Agent for AI agent builders (specifically developers connecting apps via Composio).
+export const maxDuration = 60;
 
-A developer will give you an app name or website URL. Investigate the app's REAL developer portal, OAuth 2.0 setup flow, scopes, redirect URI rules, and production app review/approval policies.
+const SYSTEM_PROMPT = `You are a developer integrations engineer writing practical OAuth 2.0 setup guides for developers connecting apps via Composio.
+
+A developer will give you an app name or website URL. Investigate the app's real developer portal, OAuth 2.0 setup flow, scopes, redirect URI rules, and production app review/approval policies.
 
 CRITICAL RULES:
 1. NEVER hallucinate obscure URLs or fake approval wait times. If something is uncertain or varies, explicitly list it under provenance.uncertain.
@@ -73,7 +75,7 @@ Shape 3 (OAuth 2.0 supported — full 7-part guide):
       }
     ],
     "provenance": {
-      "tested": ["Not hands-on tested yet — generated live by research agent."],
+      "tested": ["Not hands-on tested yet — generated live."],
       "sourceBacked": [{ "title": "Official Doc Title", "url": "https://..." }],
       "uncertain": ["Specific detail not publicly confirmed"]
     }
@@ -94,9 +96,19 @@ function extractJsonObject(raw: string): string {
   return cleaned;
 }
 
-export const maxDuration = 60;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function callGemini(endpoint: string, query: string, today: string, useSearch: boolean) {
+async function callGemini(
+  apiKey: string,
+  model: string,
+  query: string,
+  today: string,
+  useSearch: boolean
+) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+    apiKey
+  )}`;
+
   const generationConfig: Record<string, unknown> = {
     temperature: 0.2,
     thinkingConfig: { thinkingLevel: 'low' },
@@ -131,7 +143,7 @@ async function callGemini(endpoint: string, query: string, today: string, useSea
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(45000),
   });
 }
 
@@ -153,34 +165,57 @@ export async function POST(req: NextRequest) {
         {
           status: 'error',
           errorMessage:
-            'GEMINI_API_KEY is not configured on the server. Add your free Google AI Studio key to .env.local or Vercel Environment Variables.',
+            'GEMINI_API_KEY is not configured on the server. Add your key to .env.local or Vercel Environment Variables.',
         },
         { status: 500 }
       );
     }
 
-    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
+    const primaryModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const candidateModels = Array.from(
+      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-3.8-flash'])
+    );
     const today = new Date().toISOString().slice(0, 10);
 
-    // Try with live Google Search grounding first; gracefully fall back on Free Tier 429/403
     let usedLiveSearch = true;
-    let geminiRes = await callGemini(endpoint, query, today, true);
+    let geminiRes: Response | null = null;
 
-    if (geminiRes.status === 429 || geminiRes.status === 403 || geminiRes.status === 400) {
-      usedLiveSearch = false;
-      geminiRes = await callGemini(endpoint, query, today, false);
+    for (let i = 0; i < candidateModels.length; i++) {
+      const model = candidateModels[i];
+
+      // Try with search grounding on first model only; fall back to standard mode on 429/403/400
+      if (i === 0) {
+        geminiRes = await callGemini(apiKey, model, query, today, true);
+        if (geminiRes.status === 429 || geminiRes.status === 403 || geminiRes.status === 400) {
+          usedLiveSearch = false;
+          geminiRes = await callGemini(apiKey, model, query, today, false);
+        }
+      } else {
+        usedLiveSearch = false;
+        geminiRes = await callGemini(apiKey, model, query, today, false);
+      }
+
+      if (geminiRes.ok) {
+        break;
+      }
+
+      // Auto-retry and fail over on transient 503/500/429 errors
+      if (geminiRes.status === 503 || geminiRes.status === 500 || geminiRes.status === 429) {
+        await sleep(1000);
+        continue;
+      }
+
+      break;
     }
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      console.error('Gemini API error:', geminiRes.status, errText);
+    if (!geminiRes || !geminiRes.ok) {
+      const status = geminiRes?.status || 502;
+      const errText = geminiRes ? await geminiRes.text() : 'No response';
+      console.error('Gemini API error:', status, errText);
       return NextResponse.json<LiveAgentResponse>(
         {
           status: 'error',
-          errorMessage: `Live research failed (Gemini API ${geminiRes.status}). Please try again in a moment.`,
+          errorMessage: `Live lookup failed (Gemini API ${status}). Please try again in a moment.`,
         },
         { status: 502 }
       );
@@ -196,14 +231,13 @@ export async function POST(req: NextRequest) {
 
     if (!rawText) {
       return NextResponse.json<LiveAgentResponse>(
-        { status: 'error', errorMessage: 'The agent returned an empty response. Please retry.' },
+        { status: 'error', errorMessage: 'Empty response from model. Please retry.' },
         { status: 502 }
       );
     }
 
     const parsed: LiveAgentResponse = JSON.parse(extractJsonObject(rawText));
 
-    // Extract real grounded URLs if Google Search grounding ran
     const groundingChunks: Array<{ web?: { uri?: string; title?: string } }> =
       candidate?.groundingMetadata?.groundingChunks || [];
 
@@ -242,8 +276,8 @@ export async function POST(req: NextRequest) {
         provenance: {
           tested: [
             usedLiveSearch
-              ? 'Not hands-on tested yet — generated live via web-grounded agent research.'
-              : 'Not hands-on tested yet — generated live via Gemini agent (standard mode; login/2FA portal screens were not interactively clicked).',
+              ? 'Not hands-on tested yet — generated live via web-grounded lookup.'
+              : 'Not hands-on tested yet — generated live (login/2FA portal screens were not interactively clicked).',
           ],
           sourceBacked:
             verifiedSearchSources.length > 0
@@ -262,7 +296,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json<LiveAgentResponse>(
       {
         status: 'error',
-        errorMessage: 'Something went wrong while researching that app. Please try again.',
+        errorMessage: 'Something went wrong while generating the guide. Please try again.',
       },
       { status: 500 }
     );
