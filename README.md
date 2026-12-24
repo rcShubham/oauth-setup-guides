@@ -36,3 +36,10 @@ Live guides can be copied as Markdown, downloaded as `.md`, or shared directly v
    ```env
    GEMINI_API_KEY=your_key_here
    GEMINI_MODEL=gemini-3.5-flash-lite
+
+2. Install dependencies and start the app:
+   ```bash
+   npm install
+   npm run dev
+   ```
+3. Open `http://localhost:3000`.
