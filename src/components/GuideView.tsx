@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArrowLeft, Check, Copy, Download, ExternalLink, Link2 } from 'lucide-react';
+import { ArrowLeft, Bookmark, BookmarkCheck, Check, Copy, Download, ExternalLink, Link2 } from 'lucide-react';
 import { OAuthGuide } from '@/types/guide';
 import { guideToMarkdown } from '@/lib/markdown';
 
 interface GuideViewProps {
   guide: OAuthGuide;
   onBack: () => void;
+  isSaved?: boolean;
+  onToggleSave?: (guide: OAuthGuide) => void;
 }
 
 const DIFFICULTY_BADGE: Record<string, string> = {
@@ -24,7 +26,7 @@ const OWNER_TAG: Record<string, string> = {
   Shared: 'bg-indigo-50 text-indigo-700 border-indigo-200',
 };
 
-export default function GuideView({ guide, onBack }: GuideViewProps) {
+export default function GuideView({ guide, onBack, isSaved = false, onToggleSave }: GuideViewProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const copyText = async (text: string, id: string) => {
@@ -90,6 +92,27 @@ export default function GuideView({ guide, onBack }: GuideViewProps) {
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          {!guide.isCurated && onToggleSave && (
+            <button
+              onClick={() => onToggleSave(guide)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border shadow-sm transition-colors ${
+                isSaved
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              {isSaved ? (
+                <>
+                  <BookmarkCheck className="w-3.5 h-3.5" /> Saved in library
+                </>
+              ) : (
+                <>
+                  <Bookmark className="w-3.5 h-3.5" /> Save to library
+                </>
+              )}
+            </button>
+          )}
+
           <button
             onClick={handleCopyShareLink}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shadow-sm"
@@ -141,7 +164,7 @@ export default function GuideView({ guide, onBack }: GuideViewProps) {
               {guide.difficulty} difficulty
             </span>
             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-              {guide.isCurated ? 'Curated guide' : 'Generated live'}
+              {guide.isCurated ? 'Curated guide' : isSaved ? 'Saved guide (generated live)' : 'Generated live'}
             </span>
             <span className="text-slate-400 ml-auto">Updated {guide.lastVerified}</span>
           </div>
