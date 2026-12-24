@@ -32,7 +32,7 @@ Live guides can be copied as Markdown, downloaded as `.md`, or shared directly v
 
 ## Running locally
 
-1. Copy `.env.example` to `.env.local` and add your Gemini API key:
+1. Create a `.env.local` file in the project root and add your Gemini API key:
    ```env
    GEMINI_API_KEY=your_key_here
    GEMINI_MODEL=gemini-3.5-flash-lite
