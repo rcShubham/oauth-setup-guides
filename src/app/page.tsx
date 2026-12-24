@@ -6,6 +6,8 @@ import { CURATED_GUIDES } from '@/data/curatedGuides';
 import { LiveAgentResponse, OAuthGuide } from '@/types/guide';
 import GuideView from '@/components/GuideView';
 
+const STORAGE_KEY = 'oauth_guides_saved_v1';
+
 const DIFFICULTY_BADGE: Record<string, string> = {
   Low: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20',
   'Low-Medium': 'bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/20',
@@ -25,18 +27,35 @@ export default function HomePage() {
   const [query, setQuery] = useState('');
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | 'Low' | 'Medium' | 'High'>('All');
   const [activeGuide, setActiveGuide] = useState<OAuthGuide | null>(null);
+  const [savedGuides, setSavedGuides] = useState<OAuthGuide[]>([]);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [progressStepIndex, setProgressStepIndex] = useState(0);
   const [agentFeedback, setAgentFeedback] = useState<LiveAgentResponse | null>(null);
 
+  // Load saved guides from browser localStorage + restore shared URLs
   useEffect(() => {
+    let loadedSaved: OAuthGuide[] = [];
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          loadedSaved = parsed;
+          setSavedGuides(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     const params = new URLSearchParams(window.location.search);
     const appParam = params.get('app');
     const qParam = params.get('q');
 
     if (appParam) {
-      const found = CURATED_GUIDES.find((g) => g.id.toLowerCase() === appParam.toLowerCase());
+      const all = [...CURATED_GUIDES, ...loadedSaved];
+      const found = all.find((g) => g.id.toLowerCase() === appParam.toLowerCase());
       if (found) {
         setActiveGuide(found);
         return;
@@ -72,8 +91,10 @@ export default function HomePage() {
     return () => clearInterval(interval);
   }, [isGenerating]);
 
-  const filteredCurated = useMemo(() => {
-    return CURATED_GUIDES.filter((g) => {
+  const allLibraryGuides = useMemo(() => [...CURATED_GUIDES, ...savedGuides], [savedGuides]);
+
+  const filteredGuides = useMemo(() => {
+    return allLibraryGuides.filter((g) => {
       const matchesQuery =
         !query.trim() ||
         g.name.toLowerCase().includes(query.toLowerCase()) ||
@@ -88,12 +109,35 @@ export default function HomePage() {
 
       return matchesQuery && matchesDifficulty;
     });
-  }, [query, difficultyFilter]);
+  }, [allLibraryGuides, query, difficultyFilter]);
 
-  const openCuratedGuide = (guide: OAuthGuide) => {
+  const isGuideSaved = (guide: OAuthGuide) =>
+    savedGuides.some((g) => g.id.toLowerCase() === guide.id.toLowerCase());
+
+  const handleToggleSave = (guide: OAuthGuide) => {
+    setSavedGuides((prev) => {
+      const exists = prev.some((g) => g.id.toLowerCase() === guide.id.toLowerCase());
+      const next = exists
+        ? prev.filter((g) => g.id.toLowerCase() !== guide.id.toLowerCase())
+        : [guide, ...prev];
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const openGuide = (guide: OAuthGuide) => {
     setActiveGuide(guide);
     setAgentFeedback(null);
-    window.history.replaceState(null, '', `?app=${encodeURIComponent(guide.id)}`);
+    if (guide.isCurated) {
+      window.history.replaceState(null, '', `?app=${encodeURIComponent(guide.id)}`);
+    } else {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -106,11 +150,11 @@ export default function HomePage() {
     const trimmed = inputQuery.trim();
     if (!trimmed) return;
 
-    const exactMatch = CURATED_GUIDES.find(
+    const exactMatch = allLibraryGuides.find(
       (g) => g.name.toLowerCase() === trimmed.toLowerCase() || g.id.toLowerCase() === trimmed.toLowerCase()
     );
     if (exactMatch) {
-      openCuratedGuide(exactMatch);
+      openGuide(exactMatch);
       return;
     }
 
@@ -165,7 +209,12 @@ export default function HomePage() {
 
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10">
         {activeGuide ? (
-          <GuideView guide={activeGuide} onBack={handleBackToLibrary} />
+          <GuideView
+            guide={activeGuide}
+            onBack={handleBackToLibrary}
+            isSaved={isGuideSaved(activeGuide)}
+            onToggleSave={handleToggleSave}
+          />
         ) : (
           <>
             <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 shadow-sm mb-8">
@@ -276,7 +325,7 @@ export default function HomePage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <h2 className="text-sm font-semibold text-slate-800">
-                Verified guides ({filteredCurated.length})
+                Library ({filteredGuides.length})
               </h2>
 
               <div className="flex items-center gap-1.5">
@@ -296,20 +345,25 @@ export default function HomePage() {
               </div>
             </div>
 
-            {filteredCurated.length > 0 ? (
+            {filteredGuides.length > 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 shadow-sm overflow-hidden">
-                {filteredCurated.map((guide) => (
+                {filteredGuides.map((guide) => (
                   <button
                     key={guide.id}
-                    onClick={() => openCuratedGuide(guide)}
+                    onClick={() => openGuide(guide)}
                     className="group w-full text-left p-4 sm:px-5 hover:bg-blue-50/30 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2.5 mb-1">
+                      <div className="flex items-center gap-2 mb-1">
                         <span className="text-sm font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
                           {guide.name}
                         </span>
                         <span className="text-xs text-slate-400">{guide.category}</span>
+                        {!guide.isCurated && (
+                          <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                            Saved
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-600 line-clamp-1">{guide.tagline}</p>
                     </div>
@@ -334,7 +388,7 @@ export default function HomePage() {
             ) : (
               <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center">
                 <p className="text-sm text-slate-600 mb-3">
-                  No curated guide for <span className="font-semibold text-slate-900">&ldquo;{query}&rdquo;</span> yet.
+                  No guide for <span className="font-semibold text-slate-900">&ldquo;{query}&rdquo;</span> in your library yet.
                 </p>
                 <button
                   onClick={() => runLiveAgent(query)}
